@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bersihbersih-v6';
+const CACHE_NAME = 'bersihbersih-v7';
 
 const ASSETS = [
   './index.html',

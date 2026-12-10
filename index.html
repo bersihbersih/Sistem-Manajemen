@@ -1337,6 +1337,11 @@ header { height: auto !important; min-height: 64px; padding-top: env(safe-area-i
     Data Pelanggan
     <span class="tab-badge" id="customers-count">0</span>
   </button>
+  <button class="nav-tab" onclick="switchTab('influencers')">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+    Data Influencer
+    <span class="tab-badge" id="influencers-count">0</span>
+  </button>
   <button class="nav-tab" onclick="switchTab('cashflow')">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
     Arus Kas
@@ -1769,6 +1774,31 @@ header { height: auto !important; min-height: 64px; padding-top: env(safe-area-i
 </main>
 </div>
 
+<!-- ══════════════════════════════════
+     PAGE: DATA INFLUENCER
+══════════════════════════════════ -->
+<div id="page-influencers" class="page">
+<main>
+  <div class="card">
+    <div class="card-title">Database Influencer</div>
+    <div id="inf-summary" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;font-size:0.82rem;"></div>
+    <div class="filter-row">
+      <input type="text" id="inf-search" placeholder="🔍 Cari nama / username / niche..." oninput="renderInfluencers()" style="flex:2;" />
+      <select id="inf-filter-status" onchange="renderInfluencers()" style="flex:1;"></select>
+      <button class="btn-primary" onclick="openAddInfluencerModal()" style="padding:10px 20px;font-size:0.88rem;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Tambah Influencer
+      </button>
+    </div>
+    <div class="customer-cards-grid" id="influencers-grid"></div>
+    <div id="influencers-empty" class="empty-state" style="display:none;">
+      <div class="empty-icon">⭐</div>
+      <p>Belum ada data influencer.<br>Tambahkan influencer yang sedang/akan diajak kerja sama.</p>
+    </div>
+  </div>
+</main>
+</div>
+
 <!-- TOAST -->
 <div id="toast">✓ Berhasil!</div>
 
@@ -1985,6 +2015,34 @@ header { height: auto !important; min-height: 64px; padding-top: env(safe-area-i
   </div>
 </div>
 
+<!-- MODAL: Tambah / Edit Influencer -->
+<div class="modal-backdrop" id="modal-influencer">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-title" id="modal-inf-title">Tambah Influencer</div>
+    <div class="modal-fields">
+      <div class="field"><label>Nama Influencer</label><input type="text" id="inf-name" placeholder="Nama asli / panggilan" /></div>
+      <div class="customer-grid">
+        <div class="field"><label>Platform</label><select id="inf-platform"></select></div>
+        <div class="field"><label>Username / Akun</label><input type="text" id="inf-handle" placeholder="@username" /></div>
+        <div class="field"><label>Jumlah Followers</label><input type="number" id="inf-followers" min="0" placeholder="contoh: 15000" /></div>
+        <div class="field"><label>Niche / Kategori</label><input type="text" id="inf-niche" placeholder="Lifestyle, Mom, Home..." /></div>
+        <div class="field"><label>Nomor WhatsApp</label><input type="text" id="inf-wa" placeholder="08xxx / 62xxx" /></div>
+        <div class="field"><label>Domisili / Area</label><input type="text" id="inf-area" placeholder="contoh: Gading Serpong" /></div>
+        <div class="field"><label>Jenis Kerja Sama</label><select id="inf-type"></select></div>
+        <div class="field"><label>Fee / Nilai Barter (Rp)</label><input type="number" id="inf-fee" min="0" placeholder="0" /></div>
+        <div class="field"><label>Status</label><select id="inf-status"></select></div>
+        <div class="field"><label>Tanggal Posting</label><input type="date" id="inf-date" /></div>
+      </div>
+      <div class="field"><label>Link Konten</label><input type="text" id="inf-link" placeholder="https://..." /></div>
+      <div class="field"><label>Catatan</label><textarea id="inf-note" placeholder="Deliverable, hasil kerja sama, kode promo, dll."></textarea></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-secondary" onclick="closeModal('modal-influencer')" style="padding:10px 20px;">Batal</button>
+      <button class="btn-primary" onclick="saveInfluencerModal()" style="padding:10px 24px;">Simpan</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: Detail Invoice -->
 <div class="modal-backdrop" id="modal-invoice-detail">
   <div class="modal" style="max-width:560px;">
@@ -2017,7 +2075,7 @@ header { height: auto !important; min-height: 64px; padding-top: env(safe-area-i
 // ════════════════════════════════════════════════════
 //   CLOUD AUTH & SYNC ENGINE (JSONBin.io)
 //   Strategi: setiap akun = 1 bin di JSONBin
-//   Struktur data: { orders:[], customers:[], cashflow:[], invCounter:100 }
+//   Struktur data: { orders:[], customers:[], influencers:[], cashflow:[], invCounter:100 }
 // ════════════════════════════════════════════════════
 //   FIREBASE CLOUD ENGINE
 //   Menggantikan JSONBin.io dengan Google Firebase Firestore
@@ -2124,11 +2182,12 @@ async function syncFromCloud() {
       cloudData = {
         orders:     data.orders     || [],
         customers:  data.customers  || [],
+        influencers: data.influencers || [],
         cashflow:   data.cashflow   || [],
         invCounter: data.invCounter || 100
       };
     } else {
-      cloudData = { orders:[], customers:[], cashflow:[], invCounter:100 };
+      cloudData = { orders:[], customers:[], influencers:[], cashflow:[], invCounter:100 };
       await pushToCloud();
     }
     invCounter = cloudData.invCounter;
@@ -2168,6 +2227,12 @@ function scheduleSave() {
 // ── Data accessors
 function loadOrders()    { return cloudData ? [...(cloudData.orders    || [])] : []; }
 function loadCustomers() { return cloudData ? [...(cloudData.customers || [])] : []; }
+function loadInfluencers() { return cloudData ? [...(cloudData.influencers || [])] : []; }
+function saveInfluencers(list) {
+  if (!cloudData) return;
+  cloudData.influencers = list;
+  scheduleSave();
+}
 function loadCashflow()  { return cloudData ? [...(cloudData.cashflow  || [])] : []; }
 
 function saveOrders(orders) {
@@ -2276,7 +2341,7 @@ async function doRegister() {
     await setDoc(usernameRef, { uid, email });
 
     // Buat data awal
-    const initialData = { orders:[], customers:[], cashflow:[], invCounter:100 };
+    const initialData = { orders:[], customers:[], influencers:[], cashflow:[], invCounter:100 };
     await setDoc(doc(_db, 'users', uid, 'data', 'main'), initialData);
 
     currentUser = { uid, username, email };
@@ -2442,13 +2507,14 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
   document.getElementById('page-' + tab).classList.add('active');
   const tabs = document.querySelectorAll('.nav-tab');
-  const tabMap = { invoice: 0, bookings: 1, dashboard: 2, history: 3, customers: 4, cashflow: 5 };
+  const tabMap = { invoice: 0, bookings: 1, dashboard: 2, history: 3, customers: 4, influencers: 5, cashflow: 6 };
   if (tabMap[tab] !== undefined) tabs[tabMap[tab]].classList.add('active');
 
   if (tab === 'bookings') renderBookings();
   if (tab === 'dashboard') renderDashboard();
   if (tab === 'history') renderHistory();
   if (tab === 'customers') renderCustomers();
+  if (tab === 'influencers') renderInfluencers();
   if (tab === 'cashflow') renderCashflow();
 }
 
@@ -2457,6 +2523,7 @@ function updateBadges() {
   const custs = loadCustomers();
   document.getElementById('history-count').textContent = orders.length;
   document.getElementById('customers-count').textContent = custs.length;
+  document.getElementById('influencers-count').textContent = loadInfluencers().length;
 }
 
 // ══════════════════════════════════
@@ -3669,6 +3736,135 @@ function useCustomerInInvoice(id) {
   fillCustomer(id);
   switchTab('invoice');
   showToast('✦ Data pelanggan dimuat, buat invoice baru!');
+}
+
+// ══════════════════════════════════
+//   INFLUENCER PAGE (terpisah dari data pelanggan)
+// ══════════════════════════════════
+const INF_PLATFORMS = ['Instagram','TikTok','YouTube','Facebook','Lainnya'];
+const INF_TYPES = [{v:'barter',l:'Barter jasa'},{v:'paid',l:'Berbayar'},{v:'affiliate',l:'Afiliasi / komisi'}];
+const INF_STATUS = [
+  {v:'prospek',l:'Prospek',c:'#8a94a8'},{v:'dihubungi',l:'Sudah dihubungi',c:'#3b82f6'},
+  {v:'deal',l:'Deal',c:'#d4a72c'},{v:'posting',l:'Sudah posting',c:'#22a06b'},{v:'ditolak',l:'Tidak lanjut',c:'#c0392b'}
+];
+let editingInfluencerId = null;
+
+function infOpts(list, sel) { return list.map(x => { const v = x.v || x, l = x.l || x; return `<option value="${v}" ${v===sel?'selected':''}>${l}</option>`; }).join(''); }
+function infStatus(v) { return INF_STATUS.find(x => x.v === v) || INF_STATUS[0]; }
+function fmtFollowers(n) { n = +n || 0; return n >= 1e6 ? (n/1e6).toFixed(1).replace('.0','')+'M' : n >= 1e3 ? (n/1e3).toFixed(1).replace('.0','')+'K' : String(n); }
+
+function renderInfluencers() {
+  const fSel = document.getElementById('inf-filter-status');
+  if (!fSel.options.length) fSel.innerHTML = '<option value="">Semua status</option>' + infOpts(INF_STATUS);
+  const all = loadInfluencers();
+  const q = (document.getElementById('inf-search').value || '').toLowerCase();
+  const st = fSel.value;
+  const list = all.filter(i => (!st || i.status === st) &&
+    (!q || [i.name, i.handle, i.niche, i.area].some(x => (x||'').toLowerCase().includes(q))));
+
+  const spent = all.filter(i => i.status === 'deal' || i.status === 'posting').reduce((a,i) => a + (+i.fee||0), 0);
+  document.getElementById('inf-summary').innerHTML = INF_STATUS.map(s =>
+    `<span style="padding:4px 10px;border-radius:20px;border:1px solid ${s.c};color:${s.c};">${s.l}: <b>${all.filter(i => i.status === s.v).length}</b></span>`).join('') +
+    `<span style="padding:4px 10px;border-radius:20px;border:1px solid var(--gold-border);">Nilai kerja sama: <b>${formatRp(spent)}</b></span>`;
+
+  const grid = document.getElementById('influencers-grid');
+  const emptyEl = document.getElementById('influencers-empty');
+  if (!list.length) { grid.innerHTML = ''; emptyEl.style.display = 'block'; return; }
+  emptyEl.style.display = 'none';
+
+  grid.innerHTML = list.map((i, idx) => {
+    let waNum = (i.wa||'').replace(/\D/g,'');
+    if (waNum.startsWith('0')) waNum = '62' + waNum.slice(1);
+    const s = infStatus(i.status);
+    const type = (INF_TYPES.find(t => t.v === i.type) || {}).l || '';
+    const link = /^https?:\/\//i.test(i.link||'') ? i.link : '';
+    return `
+      <div class="customer-card" style="animation-delay:${idx*0.04}s;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div class="cust-name">${escHTML(i.name)}</div>
+          <span style="font-size:0.72rem;padding:3px 9px;border-radius:20px;background:${s.c};color:#fff;white-space:nowrap;">${s.l}</span>
+        </div>
+        <div class="cust-meta">
+          📲 ${escHTML(i.platform)}${i.handle ? ' · ' + escHTML(i.handle) : ''}<br>
+          ${i.niche ? `🏷 ${escHTML(i.niche)}<br>` : ''}
+          ${i.area ? `📍 ${escHTML(i.area)}<br>` : ''}
+          ${i.wa ? `📱 ${escHTML(i.wa)}<br>` : ''}
+          ${i.note ? `📝 ${escHTML(i.note)}` : ''}
+        </div>
+        <div class="cust-stats">
+          <div class="cust-stat"><div class="cs-val">${fmtFollowers(i.followers)}</div><div class="cs-lbl">Followers</div></div>
+          <div class="cust-stat"><div class="cs-val">${i.fee > 0 ? formatRp(i.fee) : 'Rp 0'}</div><div class="cs-lbl">${escHTML(type)}</div></div>
+          <div class="cust-stat"><div class="cs-val">${i.postDate ? new Date(i.postDate).toLocaleDateString('id-ID',{day:'numeric',month:'short'}) : '—'}</div><div class="cs-lbl">Posting</div></div>
+        </div>
+        <div class="cust-card-actions">
+          <button class="btn-sm btn-sm-primary" onclick="editInfluencer('${i.id}')">✏ Edit</button>
+          ${waNum ? `<a class="btn-sm btn-sm-wa" href="https://wa.me/${waNum}" target="_blank">💬 WA</a>` : ''}
+          ${link ? `<a class="btn-sm btn-sm-primary" href="${escHTML(link)}" target="_blank" rel="noopener">🔗 Konten</a>` : ''}
+          <button class="btn-sm btn-sm-danger" onclick="deleteInfluencer('${i.id}')">🗑</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function fillInfluencerModal(i) {
+  document.getElementById('inf-platform').innerHTML = infOpts(INF_PLATFORMS, i.platform || 'Instagram');
+  document.getElementById('inf-type').innerHTML = infOpts(INF_TYPES, i.type || 'barter');
+  document.getElementById('inf-status').innerHTML = infOpts(INF_STATUS, i.status || 'prospek');
+  const set = (id, v) => document.getElementById(id).value = v == null ? '' : v;
+  set('inf-name', i.name); set('inf-handle', i.handle); set('inf-followers', i.followers);
+  set('inf-niche', i.niche); set('inf-wa', i.wa); set('inf-area', i.area); set('inf-fee', i.fee);
+  set('inf-date', i.postDate); set('inf-link', i.link); set('inf-note', i.note);
+  document.getElementById('modal-influencer').classList.add('open');
+}
+
+function openAddInfluencerModal() {
+  editingInfluencerId = null;
+  document.getElementById('modal-inf-title').textContent = 'Tambah Influencer';
+  fillInfluencerModal({});
+}
+
+function editInfluencer(id) {
+  const i = loadInfluencers().find(x => x.id === id);
+  if (!i) return;
+  editingInfluencerId = id;
+  document.getElementById('modal-inf-title').textContent = 'Edit Influencer';
+  fillInfluencerModal(i);
+}
+
+function saveInfluencerModal() {
+  const g = id => document.getElementById(id).value.trim();
+  const name = g('inf-name');
+  if (!name) { showToast('⚠ Nama influencer wajib diisi'); return; }
+  let handle = g('inf-handle');
+  if (handle && !handle.startsWith('@') && !/^https?:/i.test(handle)) handle = '@' + handle;
+  const data = {
+    name, handle, platform: g('inf-platform'), followers: parseInt(g('inf-followers')) || 0,
+    niche: g('inf-niche'), wa: g('inf-wa'), area: g('inf-area'), type: g('inf-type'),
+    fee: parseInt(g('inf-fee')) || 0, status: g('inf-status'), postDate: g('inf-date'),
+    link: g('inf-link'), note: g('inf-note'), updatedAt: new Date().toISOString()
+  };
+  const list = loadInfluencers();
+  const wasEdit = !!editingInfluencerId;
+  if (wasEdit) {
+    const idx = list.findIndex(x => x.id === editingInfluencerId);
+    if (idx > -1) list[idx] = { ...list[idx], ...data };
+  } else {
+    list.unshift({ id: 'inf_' + Date.now(), createdAt: new Date().toISOString(), ...data });
+  }
+  saveInfluencers(list);
+  closeModal('modal-influencer');
+  renderInfluencers();
+  updateBadges();
+  showToast(wasEdit ? '✓ Data influencer diperbarui' : '✓ Influencer ditambahkan');
+}
+
+function deleteInfluencer(id) {
+  const i = loadInfluencers().find(x => x.id === id);
+  if (!i || !confirm(`Hapus influencer "${i.name}"?`)) return;
+  saveInfluencers(loadInfluencers().filter(x => x.id !== id));
+  renderInfluencers();
+  updateBadges();
+  showToast('🗑 Influencer dihapus');
 }
 
 function closeModal(id) {
