@@ -2168,35 +2168,91 @@ function setSyncState(state, label) {
   lbl.textContent = label;
 }
 
+// ── Cache lokal (cadangan anti-hilang saat refresh / offline)
+let cloudLoaded = false;   // true hanya setelah data cloud berhasil dimuat
+let saveSeq     = 0;       // naik setiap ada perubahan data
+let isPushing   = false;
+let retryTimer  = null;
+function cacheKey() { return currentUser ? 'bb_cache_' + currentUser.uid : null; }
+function cacheLocal(dirty) {
+  const k = cacheKey();
+  if (!k || !cloudData) return;
+  try { localStorage.setItem(k, JSON.stringify({ data: cloudData, dirty: !!dirty, ts: Date.now() })); } catch(e) {}
+}
+function readCache() {
+  const k = cacheKey();
+  if (!k) return null;
+  try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch(e) { return null; }
+}
+function normalizeData(d) {
+  d = d || {};
+  return {
+    orders:      d.orders      || [],
+    customers:   d.customers   || [],
+    influencers: d.influencers || [],
+    cashflow:    d.cashflow    || [],
+    invCounter:  d.invCounter  || 100
+  };
+}
+
+// Tunggu Firebase Auth selesai memulihkan login setelah refresh.
+// Tanpa ini, request Firestore dikirim saat user belum terautentikasi -> ditolak -> data kosong.
+function waitForAuth() {
+  return new Promise(resolve => {
+    if (!_auth) return resolve(null);
+    const { onAuthStateChanged } = window._fbAuth;
+    let done = false;
+    const finish = u => { if (done) return; done = true; try { unsub(); } catch(e) {} resolve(u); };
+    const unsub = onAuthStateChanged(_auth, u => finish(u));
+    setTimeout(() => finish(_auth.currentUser), 8000);
+  });
+}
+
 // ── Read data from Firestore
 async function syncFromCloud() {
   if (!currentUser || !_firebase_ready) return;
+  if (pendingSave || isPushing) return;          // jangan timpa perubahan yang belum terkirim
   setSyncState('syncing', 'Memuat...');
   isSyncing = true;
   try {
     const { doc, getDoc } = window._fbStore;
     const ref = doc(_db, 'users', currentUser.uid, 'data', 'main');
     const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data();
-      cloudData = {
-        orders:     data.orders     || [],
-        customers:  data.customers  || [],
-        influencers: data.influencers || [],
-        cashflow:   data.cashflow   || [],
-        invCounter: data.invCounter || 100
-      };
+    const cache = readCache();
+
+    if (cache && cache.dirty && cache.data) {
+      // Ada perubahan dari sesi sebelumnya yang belum sempat terkirim -> pakai itu, lalu kirim
+      cloudData = normalizeData(cache.data);
+      cloudLoaded = true;
+      pendingSave = true;
+      await pushToCloud();
+    } else if (snap.exists()) {
+      cloudData = normalizeData(snap.data());
+      cloudLoaded = true;
+      cacheLocal(false);
     } else {
-      cloudData = { orders:[], customers:[], influencers:[], cashflow:[], invCounter:100 };
+      cloudData = normalizeData(null);
+      cloudLoaded = true;
+      pendingSave = true;
       await pushToCloud();
     }
     invCounter = cloudData.invCounter;
     localStorage.setItem('bb_inv_counter', invCounter);
-    setSyncState('synced', '✓ Tersinkron');
+    if (!pendingSave) setSyncState('synced', '✓ Tersinkron');
     updateBadges();
   } catch(e) {
-    setSyncState('offline', 'Offline');
     console.warn('Sync gagal:', e);
+    setSyncState('offline', 'Offline');
+    // Pakai cadangan lokal supaya data tetap tampil dan bisa diisi; coba lagi otomatis
+    if (!cloudData) {
+      const cache = readCache();
+      cloudData = normalizeData(cache && cache.data);
+      updateBadges();
+    }
+    if (!cloudLoaded) {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(syncFromCloud, 5000);
+    }
   }
   isSyncing = false;
 }
@@ -2204,24 +2260,102 @@ async function syncFromCloud() {
 // ── Write data to Firestore
 async function pushToCloud() {
   if (!currentUser || !cloudData || !_firebase_ready) return;
+  if (!cloudLoaded) return;                      // jangan menimpa cloud sebelum data cloud berhasil dimuat
+  if (isPushing) { scheduleSave(300); return; }
+  isPushing = true;
+  const seqAtStart = saveSeq;
   setSyncState('syncing', 'Menyimpan...');
   try {
     const { doc, setDoc } = window._fbStore;
     const ref = doc(_db, 'users', currentUser.uid, 'data', 'main');
-    await setDoc(ref, cloudData);
+    await setDoc(ref, JSON.parse(JSON.stringify(cloudData)));
+    if (seqAtStart === saveSeq) {                // tidak ada perubahan baru selama menyimpan
+      pendingSave = false;
+      cacheLocal(false);
+    }
     setSyncState('synced', '✓ Tersimpan');
-    pendingSave = false;
   } catch(e) {
     setSyncState('offline', 'Gagal simpan');
     pendingSave = true;
     console.warn('Push gagal:', e);
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { if (pendingSave) pushToCloud(); }, 5000);   // coba lagi otomatis
   }
+  isPushing = false;
 }
 
-function scheduleSave() {
+function scheduleSave(delay) {
+  saveSeq++;
   pendingSave = true;
+  cacheLocal(true);                              // simpan lokal SEKETIKA (tahan refresh)
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(pushToCloud, 1500);
+  syncTimer = setTimeout(pushToCloud, delay == null ? 800 : delay);
+}
+
+// Kirim segera (dipakai saat tab ditutup / di-refresh / pindah aplikasi)
+function flushSave() {
+  if (!pendingSave) return;
+  cacheLocal(true);
+  if (syncTimer) clearTimeout(syncTimer);
+  pushToCloud();
+}
+window.addEventListener('pagehide', flushSave);
+window.addEventListener('beforeunload', flushSave);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+
+// ════════════════════════════════════════════════════
+//   REAL-TIME SYNC ANTAR PERANGKAT
+//   Mendengarkan dokumen data di Firestore; perubahan dari
+//   perangkat lain langsung masuk dan tampilan diperbarui.
+// ════════════════════════════════════════════════════
+let _unsubData = null;
+
+function rerenderActivePage() {
+  try {
+    const active = document.querySelector('.page.active');
+    const id = active ? active.id.replace('page-', '') : '';
+    const map = {
+      history: 'renderHistory', dashboard: 'renderDashboard', customers: 'renderCustomers',
+      influencers: 'renderInfluencers', cashflow: 'renderCashflow'
+    };
+    if (map[id] && typeof window[map[id]] === 'function') window[map[id]]();
+    if (typeof renderCustomerSuggestions === 'function') renderCustomerSuggestions();
+    updateBadges();
+  } catch(e) { console.warn('Render ulang gagal:', e); }
+}
+
+function startRealtimeSync() {
+  if (_unsubData || !currentUser || !_firebase_ready) return;
+  const { doc, onSnapshot } = window._fbStore;
+  const ref = doc(_db, 'users', currentUser.uid, 'data', 'main');
+  _unsubData = onSnapshot(ref, snap => {
+    if (!snap.exists()) return;
+    if (snap.metadata.hasPendingWrites) return;      // gema dari tulisan lokal sendiri
+    if (pendingSave || isPushing) return;            // perubahan lokal sedang dikirim, jangan ditimpa
+    const remote = normalizeData(snap.data());
+    const changed = !cloudData || JSON.stringify(remote) !== JSON.stringify(cloudData);
+    cloudData = remote;
+    cloudLoaded = true;
+    cacheLocal(false);
+    if (remote.invCounter > invCounter) {
+      invCounter = remote.invCounter;
+      localStorage.setItem('bb_inv_counter', invCounter);
+    }
+    setSyncState('synced', '✓ Tersinkron');
+    if (changed) {
+      rerenderActivePage();
+      if (typeof showToast === 'function') showToast('🔄 Data diperbarui dari perangkat lain');
+    }
+  }, err => {
+    console.warn('Real-time sync error:', err);
+    setSyncState('offline', 'Offline');
+    _unsubData = null;
+    setTimeout(startRealtimeSync, 5000);             // sambung ulang otomatis
+  });
+}
+
+function stopRealtimeSync() {
+  if (_unsubData) { try { _unsubData(); } catch(e) {} _unsubData = null; }
 }
 
 // ── Data accessors
@@ -2231,7 +2365,7 @@ function loadInfluencers() { return cloudData ? [...(cloudData.influencers || []
 function saveInfluencers(list) {
   if (!cloudData) return;
   cloudData.influencers = list;
-  scheduleSave();
+  scheduleSave(0);   // data influencer langsung dikirim ke cloud
 }
 function loadCashflow()  { return cloudData ? [...(cloudData.cashflow  || [])] : []; }
 
@@ -2347,6 +2481,7 @@ async function doRegister() {
     currentUser = { uid, username, email };
     saveSession(currentUser);
     cloudData = initialData;
+    cloudLoaded = true;
     await launchApp();
     showToast('🎉 Akun berhasil dibuat!');
   } catch(e) {
@@ -2370,8 +2505,19 @@ async function launchApp() {
   document.getElementById('user-avatar-initial').textContent = currentUser.username[0].toUpperCase();
   document.getElementById('dropdown-username-label').textContent = '@' + currentUser.username;
 
+  // Pastikan sesi Firebase Auth sudah pulih setelah refresh sebelum membaca Firestore
+  const fbUser = await waitForAuth();
+  if (!fbUser || fbUser.uid !== currentUser.uid) {
+    clearSession();
+    currentUser = null;
+    document.getElementById('app-loading').style.display = 'none';
+    document.getElementById('login-overlay').style.display = 'flex';
+    setLoginError('Sesi login berakhir. Silakan masuk kembali.');
+    return;
+  }
+
   // Pull from cloud
-  if (!cloudData) {
+  if (!cloudLoaded) {
     await syncFromCloud();
   }
 
@@ -2383,10 +2529,24 @@ async function launchApp() {
 
   initInvoiceApp();
 
-  // Auto-refresh setiap 30 detik
-  setInterval(async () => {
-    if (!pendingSave) await syncFromCloud();
-  }, 30000);
+  // Sinkron real-time antar perangkat
+  startRealtimeSync();
+
+  // Cadangan: saat tab kembali aktif / internet tersambung lagi, kirim sisa data & sambung ulang
+  if (!window._syncHooks) {
+    window._syncHooks = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && currentUser) {
+        if (pendingSave) pushToCloud(); else startRealtimeSync();
+      }
+    });
+    window.addEventListener('online', () => {
+      if (!currentUser) return;
+      if (!cloudLoaded) syncFromCloud();
+      else if (pendingSave) pushToCloud();
+      startRealtimeSync();
+    });
+  }
 }
 
 function doLogout() {
@@ -2397,11 +2557,14 @@ function doLogout() {
     const { signOut } = window._fbAuth;
     signOut(_auth).catch(() => {});
   }
+  flushSave();
+  stopRealtimeSync();
   clearSession();
   if (_unsubBookings) { _unsubBookings(); _unsubBookings = null; }
   bookingsCache = []; _bookingsFirst = true;
   currentUser = null;
   cloudData = null;
+  cloudLoaded = false;
   document.getElementById('main-app').style.display = 'none';
   document.getElementById('login-overlay').style.display = 'flex';
   document.getElementById('user-dropdown').classList.remove('open');
