@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bersihbersih-v7';
+const CACHE_NAME = 'bersihbersih-v8';
 
 const ASSETS = [
   './index.html',
@@ -47,6 +47,22 @@ self.addEventListener('fetch', event => {
           return response;
         })
         .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Halaman aplikasi → network first, supaya update langsung terpakai; cache hanya saat offline
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' })
+        .then(response => {
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request).then(c => c || caches.match('./index.html')))
     );
     return;
   }

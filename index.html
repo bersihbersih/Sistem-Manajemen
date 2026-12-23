@@ -2173,6 +2173,7 @@ let cloudLoaded = false;   // true hanya setelah data cloud berhasil dimuat
 let saveSeq     = 0;       // naik setiap ada perubahan data
 let isPushing   = false;
 let retryTimer  = null;
+let baseTrusted = false;   // true jika data di layar berasal dari cloud / cadangan yang sah
 function cacheKey() { return currentUser ? 'bb_cache_' + currentUser.uid : null; }
 function cacheLocal(dirty) {
   const k = cacheKey();
@@ -2211,7 +2212,8 @@ function waitForAuth() {
 // ── Read data from Firestore
 async function syncFromCloud() {
   if (!currentUser || !_firebase_ready) return;
-  if (pendingSave || isPushing) return;          // jangan timpa perubahan yang belum terkirim
+  // Saat data cloud belum pernah dimuat, percobaan ulang harus tetap jalan
+  if (cloudLoaded && (pendingSave || isPushing)) return;
   setSyncState('syncing', 'Memuat...');
   isSyncing = true;
   try {
@@ -2239,7 +2241,9 @@ async function syncFromCloud() {
     invCounter = cloudData.invCounter;
     localStorage.setItem('bb_inv_counter', invCounter);
     if (!pendingSave) setSyncState('synced', '✓ Tersinkron');
-    updateBadges();
+    baseTrusted = true;
+    rerenderActivePage();
+    migrateInfluencers();
   } catch(e) {
     console.warn('Sync gagal:', e);
     setSyncState('offline', 'Offline');
@@ -2247,6 +2251,7 @@ async function syncFromCloud() {
     if (!cloudData) {
       const cache = readCache();
       cloudData = normalizeData(cache && cache.data);
+      baseTrusted = !!(cache && cache.data);
       updateBadges();
     }
     if (!cloudLoaded) {
@@ -2285,6 +2290,12 @@ async function pushToCloud() {
 }
 
 function scheduleSave(delay) {
+  // Tanpa data cloud maupun cadangan, data di layar masih kosong: jangan sampai menimpa cloud
+  if (!cloudLoaded && !baseTrusted) {
+    setSyncState('offline', 'Belum tersambung');
+    if (typeof showToast === 'function') showToast('⚠️ Belum tersambung ke cloud, data belum disimpan');
+    return;
+  }
   saveSeq++;
   pendingSave = true;
   cacheLocal(true);                              // simpan lokal SEKETIKA (tahan refresh)
@@ -2337,6 +2348,8 @@ function startRealtimeSync() {
     cloudData = remote;
     cloudLoaded = true;
     cacheLocal(false);
+    baseTrusted = true;
+    migrateInfluencers();
     if (remote.invCounter > invCounter) {
       invCounter = remote.invCounter;
       localStorage.setItem('bb_inv_counter', invCounter);
@@ -2361,12 +2374,120 @@ function stopRealtimeSync() {
 // ── Data accessors
 function loadOrders()    { return cloudData ? [...(cloudData.orders    || [])] : []; }
 function loadCustomers() { return cloudData ? [...(cloudData.customers || [])] : []; }
-function loadInfluencers() { return cloudData ? [...(cloudData.influencers || [])] : []; }
-function saveInfluencers(list) {
-  if (!cloudData) return;
-  cloudData.influencers = list;
-  scheduleSave(0);   // data influencer langsung dikirim ke cloud
+
+// ════════════════════════════════════════════════════
+//   DATA INFLUENCER
+//   Disimpan terpisah: users/{uid}/influencers/{id}, satu dokumen per orang,
+//   sehingga tidak ikut tertimpa saat data lain disimpan.
+//   "Antrean" di localStorage menahan perubahan sampai cloud mengonfirmasi.
+// ════════════════════════════════════════════════════
+let infCloud      = null;    // daftar dari cloud / cadangan lokal
+let infServerSeen = false;   // true setelah daftar dari server diterima
+let _unsubInf     = null;
+let infRetry      = null;
+
+function infKey(kind) { return 'bb_inf_' + kind + '_' + currentUser.uid; }
+function readJSON(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) || fallback; } catch(e) { return fallback; } }
+function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch(e) {} }
+
+function loadInfluencers() {
+  if (!currentUser) return [];
+  const map = new Map();
+  ((cloudData && cloudData.influencers) || []).forEach(x => map.set(x.id, x));   // data format lama
+  (infCloud || readJSON(infKey('cache'), [])).forEach(x => map.set(x.id, x));
+  Object.entries(readJSON(infKey('queue'), {})).forEach(([id, x]) => x.deleted ? map.delete(id) : map.set(id, x.data));
+  return [...map.values()].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 }
+
+function saveInfluencers(list) {
+  if (!currentUser) return;
+  const before = new Map(loadInfluencers().map(x => [x.id, x]));
+  const queue = readJSON(infKey('queue'), {});
+  list.forEach(x => {
+    if (JSON.stringify(before.get(x.id)) !== JSON.stringify(x)) queue[x.id] = { data: x, v: Date.now() };
+    before.delete(x.id);
+  });
+  const removed = [...before.keys()];
+  removed.forEach(id => { queue[id] = { deleted: true, v: Date.now() }; });
+  writeJSON(infKey('queue'), queue);             // aman walau langsung di-refresh
+  // Hapus juga dari data format lama supaya tidak muncul lagi
+  if (cloudData && (cloudData.influencers || []).some(x => removed.includes(x.id))) {
+    cloudData.influencers = cloudData.influencers.filter(x => !removed.includes(x.id));
+    scheduleSave(0);
+  }
+  flushInfluencers();
+}
+
+function flushInfluencers() {
+  if (!currentUser || !_firebase_ready) return;
+  const uid = currentUser.uid, key = infKey('queue');
+  const { doc, setDoc, deleteDoc } = window._fbStore;
+  Object.entries(readJSON(key, {})).forEach(([id, x]) => {
+    const ref = doc(_db, 'users', uid, 'influencers', id);
+    setSyncState('syncing', 'Menyimpan...');
+    (x.deleted ? deleteDoc(ref) : setDoc(ref, JSON.parse(JSON.stringify(x.data)))).then(() => {
+      const q = readJSON(key, {});
+      if (q[id] && q[id].v === x.v) { delete q[id]; writeJSON(key, q); }
+      if (!Object.keys(q).length && !pendingSave) setSyncState('synced', '✓ Tersimpan');
+    }).catch(e => {
+      console.warn('Simpan influencer gagal:', e);
+      setSyncState('offline', 'Gagal simpan');
+      showToast('⚠️ Influencer belum tersimpan di cloud (' + (e.code || e.message) + ')');
+      clearTimeout(infRetry);
+      infRetry = setTimeout(flushInfluencers, 15000);
+    });
+  });
+}
+
+// Pindahkan influencer yang masih tersimpan di dokumen lama
+function migrateInfluencers() {
+  if (!currentUser || !cloudLoaded || !infServerSeen) return;
+  const old = cloudData.influencers || [];
+  if (!old.length) return;
+  const saved = new Set(infCloud.map(x => x.id));
+  const queue = readJSON(infKey('queue'), {});
+  let added = false;
+  old.forEach(x => {
+    if (x.id && !saved.has(x.id) && !queue[x.id]) { queue[x.id] = { data: x, v: Date.now() }; added = true; }
+  });
+  if (added) { writeJSON(infKey('queue'), queue); flushInfluencers(); }
+}
+
+function startInfluencerSync() {
+  if (_unsubInf || !currentUser || !_firebase_ready) return;
+  const { collection, onSnapshot } = window._fbStore;
+  const ref = collection(_db, 'users', currentUser.uid, 'influencers');
+  _unsubInf = onSnapshot(ref, { includeMetadataChanges: true }, snap => {
+    if (snap.metadata.fromCache) return;                 // tunggu jawaban server
+    infCloud = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+    infServerSeen = true;
+    writeJSON(infKey('cache'), infCloud);
+    migrateInfluencers();
+    // Setelah semua data lama terkonfirmasi di tempat baru, kosongkan yang lama
+    const old = (cloudData && cloudData.influencers) || [];
+    const saved = new Set(infCloud.map(x => x.id));
+    if (cloudLoaded && !snap.metadata.hasPendingWrites && old.length && old.every(x => saved.has(x.id))) {
+      cloudData.influencers = [];
+      scheduleSave(0);
+    }
+    rerenderActivePage();
+  }, err => {
+    console.warn('Data influencer tidak bisa dibaca:', err);
+    showToast('⚠️ Data influencer belum bisa dibaca dari cloud (' + (err.code || err.message) + ')');
+    _unsubInf = null;
+    setTimeout(startInfluencerSync, 15000);
+  });
+  flushInfluencers();                                    // kirim sisa antrean
+}
+
+function stopInfluencerSync() {
+  if (_unsubInf) { _unsubInf(); _unsubInf = null; }
+  clearTimeout(infRetry);
+  infCloud = null;
+  infServerSeen = false;
+}
+window.addEventListener('online', flushInfluencers);
+
 function loadCashflow()  { return cloudData ? [...(cloudData.cashflow  || [])] : []; }
 
 function saveOrders(orders) {
@@ -2531,6 +2652,7 @@ async function launchApp() {
 
   // Sinkron real-time antar perangkat
   startRealtimeSync();
+  startInfluencerSync();
 
   // Cadangan: saat tab kembali aktif / internet tersambung lagi, kirim sisa data & sambung ulang
   if (!window._syncHooks) {
@@ -2559,6 +2681,8 @@ function doLogout() {
   }
   flushSave();
   stopRealtimeSync();
+  stopInfluencerSync();
+  baseTrusted = false;
   clearSession();
   if (_unsubBookings) { _unsubBookings(); _unsubBookings = null; }
   bookingsCache = []; _bookingsFirst = true;
