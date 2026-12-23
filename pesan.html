@@ -7,6 +7,9 @@
 <meta name="theme-color" content="#1C2D5A" />
 <link rel="icon" type="image/png" href="icons/favicon-32.png" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<link rel="manifest" href="pesan.webmanifest" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="BersiBersih" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <style>
@@ -126,6 +129,7 @@
 <body>
 <header>
   <img src="icons/logo-panggil-bersibersih.png" alt="Panggil BersiBersih" />
+  <div><button type="button" id="btn-install" hidden style="margin-top:12px;padding:9px 20px;border-radius:50px;border:1px solid var(--gold);background:transparent;color:var(--gold-light);font:600 .85rem 'DM Sans',sans-serif;cursor:pointer;">📲 Pasang Aplikasi</button></div>
   <p>Pilih layanan, pilih staf, lalu booking jadwal yang kosong sendiri. Operasional setiap hari 08.00–17.00 WIB.</p>
 </header>
 
@@ -646,6 +650,22 @@ $('btnSubmit').onclick = async () => {
   refresh();
   const t = minDate();
   await gotoMonth(t.getFullYear(), t.getMonth());
+})();
+</script>
+<script>
+(() => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('service-worker.js').catch(() => {});
+  const btn = document.getElementById('btn-install');
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  let prompt_ = null;
+  if (ios && !installed) btn.hidden = false;
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt_ = e; btn.hidden = false; });
+  addEventListener('appinstalled', () => { btn.hidden = true; });
+  btn.addEventListener('click', async () => {
+    if (prompt_) { prompt_.prompt(); await prompt_.userChoice; prompt_ = null; btn.hidden = true; }
+    else alert('Di iPhone: buka halaman ini di Safari, ketuk tombol Bagikan, lalu pilih "Tambahkan ke Layar Utama".');
+  });
 })();
 </script>
 </body>

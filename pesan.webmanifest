@@ -1,0 +1,26 @@
+{
+  "id": "./pesan.html",
+  "name": "Panggil BersiBersih",
+  "short_name": "BersiBersih",
+  "description": "Pesan layanan kebersihan",
+  "start_url": "./pesan.html",
+  "scope": "./pesan.html",
+  "display": "standalone",
+  "background_color": "#1C2D5A",
+  "theme_color": "#1C2D5A",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

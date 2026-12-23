@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bersihbersih-v8';
+const CACHE_NAME = 'bersihbersih-v9';
 
 const ASSETS = [
   './index.html',
@@ -14,7 +14,7 @@ self.addEventListener('install', event => {
     caches.open(CACHE_NAME)
       .then(cache => {
         // Cache lokal dulu (pasti berhasil)
-        return cache.addAll(['./index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png']);
+        return cache.addAll(['./index.html', './pesan.html', './manifest.json', './pesan.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/logo-panggil-bersibersih.png']);
       })
       .then(() => self.skipWaiting())
   );
